@@ -48,6 +48,26 @@ ASR model loading is local-only by default. Configure `asr.model` with an existi
 
 The optional local GGUF adapter requires `python -m pip install -e '.[translation,dev]'`. Translation remains disabled by default; enable only with a locally validated model. The bundled 0.5B model is smoke-test-only and not recommended for production output.
 
+An explicitly configured OpenAI-compatible API is also supported: install `python -m pip install -e '.[llm-api]'`, add a provider under `[llm.providers.<id>]`, set `translation.engine = "openai-compatible"`, and select `translation.provider`. Set `api_key_env` to an environment-variable name, never a credential value. Example:
+
+```toml
+[llm]
+default_provider = "custom"
+
+[llm.providers.custom]
+name = "Custom endpoint"
+base_url = "https://api.example.com/v1"
+model = "translator-model"
+api_key_env = "SUBFORGE_LLM_KEY"
+
+[translation]
+engine = "openai-compatible"
+provider = "custom"
+enabled = true
+```
+
+Local servers may use `http://localhost` or `http://127.0.0.1`; non-local endpoints require HTTPS. Remote translation sends subtitle/context text to the configured endpoint. `subforge providers list` inspects configured endpoints; `subforge providers test <id>` sends a sample sentence. Local llama.cpp remains the default; no request is sent remotely unless the remote engine is explicitly selected.
+
 ## Subtitle formatting (Phase 06)
 
 Python API: `build_subtitles(transcript, config.subtitle, format="srt")`, then `write_subtitles(document, output_path, format="srt")`. Supported formats: SRT, WebVTT, ASS, JSON. Existing output files are not overwritten unless `overwrite=True`.
@@ -97,6 +117,6 @@ ASR transcripts record requested language separately from detected language and 
 ```
 
 ## Notes / safety
-- No cloud API, no telemetry. Model downloads (future) must be explicit.
+- No telemetry. Local inference remains the default; custom API use is explicit. Model downloads (future) must be explicit.
 - `runtime/`, models, media, and subtitle outputs are gitignored.
 - See `docs/PHASE-00-REPORT.md` for feasibility/blockers.

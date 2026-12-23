@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class StrictModel(BaseModel):
@@ -62,8 +64,63 @@ class TranslationProfileConfig(StrictModel):
     preserve_honorifics: bool = True
 
 
+class LLMProviderConfig(StrictModel):
+    name: str = Field(min_length=1)
+    base_url: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    api_key_env: str = ""
+    enabled: bool = True
+    timeout: float = Field(default=120.0, gt=0, le=3600)
+    max_retries: int = Field(default=2, ge=0, le=10)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    top_p: float | None = Field(default=None, gt=0, le=1)
+    max_tokens: int = Field(default=2048, ge=1)
+    omit_parameters: list[Literal["temperature", "top_p", "max_tokens", "response_format"]] = (
+        Field(default_factory=list)
+    )
+
+    @field_validator("base_url")
+    @classmethod
+    def _valid_base_url(cls, value: str) -> str:
+        parsed = urlsplit(value.strip())
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "base_url must be an http(s) URL without credentials, query, or fragment"
+            )
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("plain HTTP is allowed only for localhost endpoints")
+        return value.rstrip("/")
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _valid_api_key_env(cls, value: str) -> str:
+        if value and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+            raise ValueError("api_key_env must be an environment variable name")
+        return value
+
+class LLMConfig(StrictModel):
+    default_provider: str | None = None
+    providers: dict[str, LLMProviderConfig] = Field(default_factory=dict)
+
+    @field_validator("providers")
+    @classmethod
+    def _provider_ids(cls, value: dict[str, LLMProviderConfig]) -> dict[str, LLMProviderConfig]:
+        for provider_id in value:
+            if not provider_id or not all(c.isalnum() or c in "-_" for c in provider_id):
+                raise ValueError("provider IDs may contain only letters, digits, '-' and '_'")
+        return value
+
+
 class TranslationConfig(StrictModel):
-    engine: Literal["llama-cpp"] = "llama-cpp"
+    engine: Literal["llama-cpp", "openai-compatible"] = "llama-cpp"
+    provider: str | None = None
     model_path: str = "~/.local/share/subforge/models/translation.gguf"
     target_language: str = "id"
     target_languages: list[str] = Field(default_factory=list)
@@ -141,10 +198,25 @@ class SubforgeConfig(StrictModel):
     asr: ASRConfig = Field(default_factory=ASRConfig)
     alignment: AlignmentConfig = Field(default_factory=AlignmentConfig)
     vad: VADConfig = Field(default_factory=VADConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
     translation: TranslationConfig = Field(default_factory=TranslationConfig)
     subtitle: SubtitleConfig = Field(default_factory=SubtitleConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
     resources: ResourcesConfig = Field(default_factory=ResourcesConfig)
+
+    @model_validator(mode="after")
+    def _valid_provider_references(self) -> SubforgeConfig:
+        provider_ids = self.llm.providers
+        for selected in (self.llm.default_provider, self.translation.provider):
+            if selected is not None and selected not in provider_ids:
+                raise ValueError(f"unknown LLM provider: {selected}")
+        if self.translation.engine == "openai-compatible":
+            selected = self.translation.provider or self.llm.default_provider
+            if selected is None:
+                raise ValueError("an LLM provider is required for openai-compatible engine")
+            if not provider_ids[selected].enabled:
+                raise ValueError(f"selected LLM provider is disabled: {selected}")
+        return self
 
     def resolved_data_dir(self) -> Path:
         return Path(self.app.data_dir).expanduser().resolve()

@@ -75,6 +75,7 @@ class LlamaCppTranslationEngine(TranslationEngine):
                 n_ubatch=128,
                 n_threads=min(options.cpu_threads, self.config.cpu_threads),
                 n_gpu_layers=0,
+                chat_format_kwargs={"enable_thinking": False},
                 verbose=False,
             )
         except (OSError, ValueError, RuntimeError) as e:
@@ -98,12 +99,18 @@ class LlamaCppTranslationEngine(TranslationEngine):
             f"Keep subtitles concise: {profile.get('subtitle_concise', True)}. "
             f"Preserve honorifics: {profile.get('preserve_honorifics', True)}. "
         )
+        target_language = (
+            "Indonesian (Bahasa Indonesia)"
+            if context.target_language.casefold() in {"id", "id-id", "id_id"}
+            else context.target_language
+        )
         messages = [
             {
                 "role": "system",
                 "content": (
                     f"Translate dialogue from {context.source_language or 'the source language'} "
-                    f"to {context.target_language}. Preserve meaning, tone, names, glossary terms. "
+                    f"to {target_language}. The translation MUST be written in {target_language}, "
+                    f"not in the source language. Preserve meaning, tone, names, glossary terms. "
                     f"{style}"
                     "Do not add facts. Return one result per unit with unchanged unit_id. "
                     "Use neutral wording if uncertain; no explanations or markdown."
@@ -116,7 +123,7 @@ class LlamaCppTranslationEngine(TranslationEngine):
                 messages=messages,
                 response_format={"type": "json_object", "schema": _RESPONSE_SCHEMA},
                 temperature=min(options.temperature, self.config.temperature),
-                max_tokens=min(options.max_tokens, self.config.max_tokens),
+                max_tokens=min(options.max_tokens, self.config.max_tokens, 512),
             )
             content = response["choices"][0]["message"]["content"]
             parsed = json.loads(content)

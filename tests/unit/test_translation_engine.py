@@ -72,8 +72,12 @@ def test_llama_engine_loads_local_model_and_parses_schema(
     assert results == [TranslationResult(unit_id="u-1", translated_text="Selamat pagi.")]
     assert fake.init_kwargs["n_ctx"] == 512
     assert fake.init_kwargs["n_threads"] == 2
+    assert fake.init_kwargs["chat_format_kwargs"] == {"enable_thinking": False}
     assert fake.calls[0]["response_format"]["schema"]["required"] == ["translations"]
     assert "おはよう。" in fake.calls[0]["messages"][1]["content"]
+    assert "Indonesian (Bahasa Indonesia)" in fake.calls[0]["messages"][0]["content"]
+    assert "not in the source language" in fake.calls[0]["messages"][0]["content"]
+    assert fake.calls[0]["max_tokens"] <= 512
 
 
 def test_llama_engine_includes_profile_in_system_prompt(

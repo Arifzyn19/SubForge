@@ -15,20 +15,20 @@ normalize_audio = false
 
 [asr]
 engine = "faster-whisper"
-model = "runtime/models/asr/faster-whisper-tiny"
+model = "runtime/models/asr/faster-whisper-small"
 device = "auto"
 compute_type = "int8"
 language = "auto"
 beam_size = 5
 vad_filter = true
 cpu_threads = 2
-word_timestamps = false
+word_timestamps = true
 local_files_only = true
 
 [alignment]
-enabled = false
-engine = "segment"
-fallback_to_asr_timestamps = true
+enabled = true
+engine = "asr-word"
+fallback_to_asr_timestamps = false
 
 [vad]
 enabled = true
@@ -37,8 +37,18 @@ min_speech_duration_ms = 0
 min_silence_duration_ms = 500
 speech_pad_ms = 300
 
+[llm]
+default_provider = "maikaverse"
+
+[llm.providers.maikaverse]
+name = "Maikaverse"
+base_url = "https://maikaverse.cv/v1"
+model = "maika/gpt-6-luna"
+api_key_env = "SUBFORGE_LLM_KEY"
+
 [translation]
-engine = "llama-cpp"
+engine = "openai-compatible"
+provider = "maikaverse"
 model_path = "~/.local/share/subforge/models/translation.gguf"
 target_language = "id"
 context_before = 8
@@ -49,7 +59,7 @@ temperature = 0.1
 max_tokens = 2048
 context_size = 1024
 cpu_threads = 2
-enabled = false
+enabled = true
 preserve_names = true
 local_files_only = true
 

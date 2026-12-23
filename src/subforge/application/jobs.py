@@ -28,6 +28,7 @@ from subforge.engines.asr.faster_whisper import (
 )
 from subforge.engines.translation.llama_cpp import LlamaCppTranslationEngine
 from subforge.engines.translation.models import TranslationOptions
+from subforge.engines.translation.openai_compatible import OpenAICompatibleTranslationEngine
 from subforge.engines.vad.silero import SileroVADEngine
 from subforge.media.ffmpeg import AudioExtractionResult, extract_audio
 from subforge.media.probe import AudioStreamInfo, MediaInfo, probe_media, validate_input_file
@@ -82,7 +83,16 @@ def run_job(
     if translate and not config.translation.enabled:
         raise JobError("Translation is disabled in config; set translation.enabled=true explicitly")
     if translate and translation_engine is None:
-        translation_engine = LlamaCppTranslationEngine(config.translation)
+        if config.translation.engine == "openai-compatible":
+            provider_id = config.translation.provider or config.llm.default_provider
+            if provider_id is None or provider_id not in config.llm.providers:
+                raise JobError("Translation requires a configured LLM provider")
+            provider = config.llm.providers[provider_id]
+            if not provider.enabled:
+                raise JobError(f"LLM provider is disabled: {provider_id}")
+            translation_engine = OpenAICompatibleTranslationEngine(provider)
+        else:
+            translation_engine = LlamaCppTranslationEngine(config.translation)
 
     selected_targets = (
         target_languages
@@ -133,6 +143,24 @@ def run_job(
 
     fingerprint = store.fingerprint_file(input_path)
     config_snapshot = config.model_dump(mode="json")
+    config_snapshot["llm"] = {
+        "default_provider": config.llm.default_provider,
+        "providers": {
+            provider_id: {
+                "name": provider.name,
+                "base_url": provider.base_url,
+                "model": provider.model,
+                "enabled": provider.enabled,
+                "timeout": provider.timeout,
+                "max_retries": provider.max_retries,
+                "temperature": provider.temperature,
+                "top_p": provider.top_p,
+                "max_tokens": provider.max_tokens,
+                "omit_parameters": provider.omit_parameters,
+            }
+            for provider_id, provider in config.llm.providers.items()
+        },
+    }
     selected_source_language = (
         config.asr.language if source_language is None else source_language
     ).strip()
@@ -146,9 +174,18 @@ def run_job(
     config_snapshot["asr"]["language"] = selected_source_language
     config_snapshot["translation"]["target_languages"] = normalized_targets
     if translate:
-        config_snapshot["translation_model_identity"] = _model_identity(
-            Path(config.translation.model_path).expanduser()
-        )
+        if config.translation.engine == "openai-compatible":
+            provider_id = config.translation.provider or config.llm.default_provider
+            provider = config.llm.providers[provider_id]
+            config_snapshot["translation_model_identity"] = {
+                "provider": provider_id,
+                "base_url": provider.base_url,
+                "model": provider.model,
+            }
+        else:
+            config_snapshot["translation_model_identity"] = _model_identity(
+                Path(config.translation.model_path).expanduser()
+            )
     config_snapshot["requested_translation"] = translate
     config_snapshot["subtitle_format"] = subtitle_format
     config_snapshot["input_path"] = str(input_path)
@@ -486,7 +523,7 @@ def run_job(
                     cache_key = _translation_cache_key(
                         source_transcript,
                         target=target,
-                        model_path=Path(config.translation.model_path).expanduser(),
+                        model_path=_translation_model_path(config),
                         settings={
                             **_translation_settings(config, target_glossary_terms),
                         },
@@ -547,7 +584,7 @@ def run_job(
                         cache_key = _translation_cache_key(
                             source_transcript,
                             target=target,
-                            model_path=Path(config.translation.model_path).expanduser(),
+                            model_path=_translation_model_path(config),
                             settings=_translation_settings(config, target_glossary_terms),
                         )
                         cached = _load_translation_cache(
@@ -791,7 +828,7 @@ def _model_identity(model_path: Path) -> dict[str, Any]:
 
 def _translation_settings(config: SubforgeConfig, glossary: dict[str, str]) -> dict[str, Any]:
     translation = config.translation
-    return {
+    settings = {
         "engine": translation.engine,
         "temperature": translation.temperature,
         "max_tokens": translation.max_tokens,
@@ -803,6 +840,28 @@ def _translation_settings(config: SubforgeConfig, glossary: dict[str, str]) -> d
         "glossary": glossary,
         "profile": translation.profile.model_dump(mode="json"),
     }
+    if translation.engine == "openai-compatible":
+        provider_id = translation.provider or config.llm.default_provider
+        provider = config.llm.providers[provider_id]
+        settings["provider"] = {
+            "id": provider_id,
+            "base_url": provider.base_url,
+            "model": provider.model,
+            "temperature": provider.temperature,
+            "top_p": provider.top_p,
+            "max_tokens": provider.max_tokens,
+            "omit_parameters": provider.omit_parameters,
+            "timeout": provider.timeout,
+        }
+    return settings
+
+
+def _translation_model_path(config: SubforgeConfig) -> Path:
+    if config.translation.engine == "llama-cpp":
+        return Path(config.translation.model_path).expanduser()
+    provider_id = config.translation.provider or config.llm.default_provider
+    provider = config.llm.providers[provider_id]
+    return Path(f"openai-compatible:{provider.base_url}:{provider.model}")
 
 
 def _terms_for_pair(glossary: Glossary | None, pair: str) -> dict[str, str]:

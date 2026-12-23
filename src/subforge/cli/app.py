@@ -8,6 +8,7 @@ from subforge.cli.commands.export_cmd import export as export_command
 from subforge.cli.commands.jobs_cmd import app as jobs_app
 from subforge.cli.commands.languages_cmd import app as languages_app
 from subforge.cli.commands.models_cmd import app as models_app
+from subforge.cli.commands.providers_cmd import app as providers_app
 from subforge.cli.render import console, print_error
 from subforge.domain.errors import SubforgeError
 
@@ -23,6 +24,7 @@ app.command("export")(export_command)
 app.add_typer(jobs_app, name="jobs")
 app.add_typer(models_app, name="models")
 app.add_typer(languages_app, name="languages")
+app.add_typer(providers_app, name="providers")
 
 
 def version_callback(value: bool) -> None:
