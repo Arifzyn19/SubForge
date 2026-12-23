@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# IDE/OS
+.DS_Store
+.vscode/
+.idea/
+
+# SubForge runtime (generated)
+runtime/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Models / large assets / media outputs (never commit)
+*.gguf
+*.bin
+*.pt
+*.onnx
+*.safetensors
+models/
+cache/
+*.srt
+*.ass
+*.vtt
+*.subforge.json
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.opus
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+
+# Env
+.env
+.env.*
+!.env.example

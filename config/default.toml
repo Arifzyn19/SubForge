@@ -1,0 +1,82 @@
+[app]
+language = "id"
+timezone = "UTC"
+data_dir = "~/.local/share/subforge"
+log_level = "INFO"
+keep_intermediates = true
+
+[media]
+ffmpeg_binary = "ffmpeg"
+ffprobe_binary = "ffprobe"
+audio_sample_rate = 16000
+audio_channels = 1
+audio_format = "wav"
+normalize_audio = false
+
+[asr]
+engine = "faster-whisper"
+model = "runtime/models/asr/faster-whisper-tiny"
+device = "auto"
+compute_type = "int8"
+language = "auto"
+beam_size = 5
+vad_filter = true
+cpu_threads = 2
+word_timestamps = false
+local_files_only = true
+
+[alignment]
+enabled = false
+engine = "segment"
+fallback_to_asr_timestamps = true
+
+[vad]
+enabled = true
+threshold = 0.5
+min_speech_duration_ms = 0
+min_silence_duration_ms = 500
+speech_pad_ms = 300
+
+[translation]
+engine = "llama-cpp"
+model_path = "~/.local/share/subforge/models/translation.gguf"
+target_language = "id"
+context_before = 8
+context_after = 4
+max_batch_units = 24
+max_retries = 2
+temperature = 0.1
+max_tokens = 2048
+context_size = 1024
+cpu_threads = 2
+enabled = false
+preserve_names = true
+local_files_only = true
+
+[translation.profile]
+name = "natural-indonesian"
+tone = "natural"
+formality = "adaptive"
+subtitle_concise = true
+preserve_honorifics = true
+
+[subtitle]
+formats = ["srt", "ass", "vtt", "json"]
+max_chars_per_line = 42
+max_lines = 2
+min_duration_ms = 700
+max_duration_ms = 7000
+reading_speed_cps = 20
+bilingual = false
+include_source_when_untranslated = true
+
+[jobs]
+max_parallel_jobs = 1
+retry_failed_stage = true
+retain_days = 14
+lock_timeout_seconds = 30
+
+[resources]
+cpu_threads = 4
+max_audio_minutes_per_chunk = 20
+max_input_size_mb = 4096

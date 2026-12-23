@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "source": {
+    "language": "en"
+  },
+  "targets": [
+    "id",
+    "en"
+  ],
+  "media": {
+    "duration_ms": 1200,
+    "source_path": "extracted.wav"
+  },
+  "model_name": "fake-asr",
+  "segments": [
+    {
+      "id": "seg-000001",
+      "start_ms": 100,
+      "end_ms": 800,
+      "source": {
+        "language": "en",
+        "text": "Hello world."
+      },
+      "translations": {
+        "id": "id:Hello world.",
+        "en": "en:Hello world."
+      }
+    }
+  ]
+}
