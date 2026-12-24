@@ -30,18 +30,26 @@ from subforge.engines.translation.llama_cpp import LlamaCppTranslationEngine
 from subforge.engines.translation.models import TranslationOptions
 from subforge.engines.translation.openai_compatible import OpenAICompatibleTranslationEngine
 from subforge.engines.vad.silero import SileroVADEngine
-from subforge.media.ffmpeg import AudioExtractionResult, extract_audio
-from subforge.media.probe import AudioStreamInfo, MediaInfo, probe_media, validate_input_file
+from subforge.media.ffmpeg import AudioExtractionResult, extract_audio, extract_subtitle_srt
+from subforge.media.probe import (
+    AudioStreamInfo,
+    MediaInfo,
+    SubtitleStreamInfo,
+    probe_media,
+    validate_input_file,
+)
 from subforge.media.workspace import create_job_workspace
 from subforge.models.registry import normalize_language_tag
 from subforge.persistence.models import JobRecord, StageRecord
 from subforge.persistence.sqlite import SQLiteStore
 from subforge.subtitles.formatter import build_subtitles
+from subforge.subtitles.importer import parse_ass_transcript, parse_srt_transcript
 from subforge.subtitles.serializers import SubtitleFormat, write_subtitles
 from subforge.utils.paths import safe_stem
 
 _PIPELINE = (
     StageName.PROBE,
+    StageName.IMPORT_SUBTITLES,
     StageName.EXTRACT,
     StageName.VAD,
     StageName.ASR,
@@ -68,6 +76,7 @@ def run_job(
     overwrite: bool = False,
     resume_job_id: str | None = None,
     source_language: str | None = None,
+    embedded_subtitle_stream: int | None = None,
     target_languages: list[str] | None = None,
     retry_targets: list[str] | None = None,
     glossary_path: Path | None = None,
@@ -172,6 +181,7 @@ def run_job(
         except ValueError as error:
             raise JobError(str(error)) from error
     config_snapshot["asr"]["language"] = selected_source_language
+    config_snapshot["embedded_subtitle_stream"] = embedded_subtitle_stream
     config_snapshot["translation"]["target_languages"] = normalized_targets
     if translate:
         if config.translation.engine == "openai-compatible":
@@ -230,6 +240,11 @@ def run_job(
         artifact_kinds = {artifact.kind for artifact in store.list_artifacts(resume_job_id)}
         required_by_stage = {
             StageName.PROBE: {"media-probe-json"},
+            StageName.IMPORT_SUBTITLES: (
+                {"imported-transcript-json"}
+                if embedded_subtitle_stream is not None
+                else set()
+            ),
             StageName.EXTRACT: {"audio-wav"},
             StageName.VAD: {"vad-regions-json"} if config.vad.enabled else set(),
             StageName.ASR: {"asr-transcript-json"},
@@ -330,8 +345,9 @@ def run_job(
                 input_path,
                 ffprobe_binary=config.media.ffprobe_binary,
                 max_input_size_mb=config.resources.max_input_size_mb,
+                require_audio=embedded_subtitle_stream is None,
             )
-            if not media.has_audio:
+            if embedded_subtitle_stream is None and not media.has_audio:
                 raise JobError(f"Input media contains no audio stream: {input_path.name}")
             probe_path = workspace.work_dir / "probe.json"
             _write_json(probe_path, asdict(media) | {"path": str(media.path)})
@@ -345,9 +361,85 @@ def run_job(
                 duration_ms=raw["duration_ms"],
                 format_name=raw["format_name"],
                 audio_streams=[AudioStreamInfo(**stream) for stream in raw["audio_streams"]],
+                subtitle_streams=[
+                    SubtitleStreamInfo(**stream) for stream in raw.get("subtitle_streams", [])
+                ],
             )
 
-        if begin(StageName.EXTRACT):
+        imported_transcript: Transcript | None = None
+        if embedded_subtitle_stream is not None:
+            if begin(StageName.IMPORT_SUBTITLES):
+                subtitle_stream = next(
+                    (
+                        stream
+                        for stream in media.subtitle_streams
+                        if stream.index == embedded_subtitle_stream
+                    ),
+                    None,
+                )
+                if subtitle_stream is None:
+                    available = [stream.index for stream in media.subtitle_streams]
+                    raise JobError(
+                        f"Subtitle stream {embedded_subtitle_stream} not found; "
+                        f"available stream indexes: {available}"
+                    )
+                image_codecs = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
+                if subtitle_stream.codec_name in image_codecs:
+                    raise JobError(
+                        "Selected subtitle stream is image-based; text subtitles are required"
+                    )
+                source_tag = (
+                    selected_source_language
+                    if source_language is not None and selected_source_language != "auto"
+                    else subtitle_stream.language
+                )
+                if source_tag is not None:
+                    source_tag = source_tag.strip()
+                    if source_tag.casefold() in {"", "und", "unknown"}:
+                        source_tag = None
+                if translate and source_tag is None:
+                    raise JobError(
+                        "Embedded subtitle language is unknown; set --source-language explicitly"
+                    )
+                is_ass = subtitle_stream.codec_name in {"ass", "ssa"}
+                source_extension = "ass" if is_ass else "srt"
+                source_subtitle = workspace.work_dir / f"subtitle-source.{source_extension}"
+                extract_subtitle_srt(
+                    media.path,
+                    embedded_subtitle_stream,
+                    source_subtitle,
+                    ffmpeg_binary=config.media.ffmpeg_binary,
+                    overwrite=resume_job_id is not None,
+                    output_format=source_extension,
+                )
+                record_artifact(
+                    StageName.IMPORT_SUBTITLES,
+                    source_subtitle,
+                    kind=f"subtitle-source-{source_extension}",
+                )
+                importer = parse_ass_transcript if is_ass else parse_srt_transcript
+                imported_transcript = importer(
+                    source_subtitle.read_text(encoding="utf-8-sig"),
+                    duration_ms=media.duration_ms or 0,
+                    source_path=str(media.path),
+                    source_language=source_tag,
+                    model_name=f"embedded-subtitle:stream-{embedded_subtitle_stream}",
+                )
+                imported_path = workspace.work_dir / "transcript.imported.json"
+                save_transcript(imported_transcript, imported_path)
+                record_artifact(
+                    StageName.IMPORT_SUBTITLES,
+                    imported_path,
+                    kind="imported-transcript-json",
+                )
+                finish(StageName.IMPORT_SUBTITLES)
+            else:
+                imported_transcript = load_transcript(artifact_path("imported-transcript-json"))
+            skip(StageName.EXTRACT)
+        else:
+            skip(StageName.IMPORT_SUBTITLES)
+
+        if embedded_subtitle_stream is None and begin(StageName.EXTRACT):
             extracted = extract_audio(
                 media.path,
                 workspace.audio_dir,
@@ -357,7 +449,7 @@ def run_job(
             )
             record_artifact(StageName.EXTRACT, extracted.output_path, kind="audio-wav")
             finish(StageName.EXTRACT)
-        else:
+        elif embedded_subtitle_stream is None:
             extracted = AudioExtractionResult(
                 media.path, artifact_path("audio-wav"),
                 config.media.audio_sample_rate, config.media.audio_channels,
@@ -365,7 +457,9 @@ def run_job(
             )
 
         regions_ms: list[tuple[int, int]] = []
-        if config.vad.enabled:
+        if embedded_subtitle_stream is not None:
+            skip(StageName.VAD)
+        elif config.vad.enabled:
             if begin(StageName.VAD):
                 vad_engine = vad_engine or SileroVADEngine(
                     config.vad, sample_rate=config.media.audio_sample_rate
@@ -390,7 +484,12 @@ def run_job(
         else:
             skip(StageName.VAD)
 
-        if begin(StageName.ASR):
+        if embedded_subtitle_stream is not None:
+            skip(StageName.ASR)
+            if imported_transcript is None:
+                raise JobError("Imported subtitle transcript is unavailable")
+            transcript = imported_transcript
+        elif begin(StageName.ASR):
             asr_engine = asr_engine or FasterWhisperEngine(config.asr)
             transcript = asr_engine.transcribe(
                 extracted.output_path,
@@ -439,7 +538,7 @@ def run_job(
             record_artifact(StageName.ASR, raw_transcript_path, kind="asr-transcript-json")
             finish(StageName.ASR)
 
-        if config.alignment.enabled:
+        if config.alignment.enabled and embedded_subtitle_stream is None:
             align_stage_started = begin(StageName.ALIGN)
             if align_stage_started and alignment_engine is None:
                 alignment_engine = (
@@ -539,9 +638,21 @@ def run_job(
                             source_transcript,
                             translation_engine,
                             target_language=target,
-                            context_before=config.translation.context_before,
-                            context_after=config.translation.context_after,
-                            max_batch_units=config.translation.max_batch_units,
+                            context_before=(
+                                0
+                                if embedded_subtitle_stream is not None
+                                else config.translation.context_before
+                            ),
+                            context_after=(
+                                0
+                                if embedded_subtitle_stream is not None
+                                else config.translation.context_after
+                            ),
+                            max_batch_units=(
+                                min(config.translation.max_batch_units, 4)
+                                if embedded_subtitle_stream is not None
+                                else config.translation.max_batch_units
+                            ),
                             max_context_chars=config.translation.context_size * 4,
                             glossary=target_glossary_terms,
                             profile=config.translation.profile.model_dump(mode="json"),

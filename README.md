@@ -68,6 +68,14 @@ enabled = true
 
 Local servers may use `http://localhost` or `http://127.0.0.1`; non-local endpoints require HTTPS. Remote translation sends subtitle/context text to the configured endpoint. `subforge providers list` inspects configured endpoints; `subforge providers test <id>` sends a sample sentence. Local llama.cpp remains the default; no request is sent remotely unless the remote engine is explicitly selected.
 
+For MKV files with embedded text subtitles, skip ASR and translate an embedded stream directly:
+
+```bash
+subforge jobs run input.mkv --embedded-subtitle-stream 5 --source-language en --translate
+```
+
+Stream numbers are FFmpeg's global stream indexes (`ffprobe -v error -show_streams -of json input.mkv`). Use a text subtitle stream; image-based PGS/DVD subtitles are unsupported. If the stream has no language tag, pass `--source-language` explicitly. Output timings come from the embedded subtitle.
+
 ## Subtitle formatting (Phase 06)
 
 Python API: `build_subtitles(transcript, config.subtitle, format="srt")`, then `write_subtitles(document, output_path, format="srt")`. Supported formats: SRT, WebVTT, ASS, JSON. Existing output files are not overwritten unless `overwrite=True`.

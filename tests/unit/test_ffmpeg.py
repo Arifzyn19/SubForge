@@ -32,6 +32,46 @@ def test_build_extract_command_has_safe_args(tmp_path: Path) -> None:
     assert str(out) == cmd[-1]
 
 
+def test_extract_subtitle_maps_exact_stream_and_publishes_atomically(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    inp = tmp_path / "in file.mkv"
+    inp.write_bytes(b"video")
+    output = tmp_path / "work" / "source.srt"
+    monkeypatch.setattr(ffmpeg_mod, "which", lambda _: "/usr/bin/ffmpeg")
+
+    def fake_run(cmd, shell, check, capture_output, text, timeout):  # noqa: ANN001
+        assert shell is False
+        assert cmd[cmd.index("-map") + 1] == "0:5"
+        assert cmd[cmd.index("-c:s") + 1] == "srt"
+        Path(cmd[-1]).write_text("subtitle", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ffmpeg_mod.subprocess, "run", fake_run)
+    result = ffmpeg_mod.extract_subtitle_srt(inp, 5, output)
+
+    assert result == output
+    assert output.read_text(encoding="utf-8") == "subtitle"
+    with pytest.raises(InputMediaError, match="already exists"):
+        ffmpeg_mod.extract_subtitle_srt(inp, 5, output)
+
+
+def test_extract_ass_stream_keeps_ass_format(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    inp = tmp_path / "in.mkv"
+    inp.write_bytes(b"video")
+    output = tmp_path / "source.ass"
+    monkeypatch.setattr(ffmpeg_mod, "which", lambda _: "/usr/bin/ffmpeg")
+
+    def fake_run(cmd, shell, check, capture_output, text, timeout):  # noqa: ANN001
+        assert cmd[cmd.index("-c:s") + 1] == "copy"
+        Path(cmd[-1]).write_text("[Events]", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ffmpeg_mod.subprocess, "run", fake_run)
+    ffmpeg_mod.extract_subtitle_srt(inp, 5, output, output_format="ass")
+    assert output.read_text(encoding="utf-8") == "[Events]"
+
+
 def test_extract_audio_missing_ffmpeg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     inp = tmp_path / "in.mp4"
     inp.write_bytes(b"fake")

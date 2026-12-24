@@ -46,7 +46,18 @@ def run(
     ] = None,
     source_language: Annotated[
         str | None,
-        typer.Option("--source-language", help="Source language code or auto."),
+        typer.Option(
+            "--source-language",
+            help="Source language code or auto; required if embedded subtitle language is unknown.",
+        ),
+    ] = None,
+    embedded_subtitle_stream: Annotated[
+        int | None,
+        typer.Option(
+            "--embedded-subtitle-stream",
+            min=0,
+            help="Import this embedded subtitle stream index instead of running ASR.",
+        ),
     ] = None,
     target_languages: Annotated[
         str | None,
@@ -121,6 +132,7 @@ def run(
             overwrite=overwrite or retry_targets is not None,
             resume_job_id=resume,
             source_language=source_language,
+            embedded_subtitle_stream=embedded_subtitle_stream,
             target_languages=(
                 [language.strip() for language in target_languages.split(",")]
                 if target_languages is not None

@@ -13,7 +13,7 @@ from subforge.domain.errors import JobError
 from subforge.domain.transcript import Transcript, TranscriptMedia, TranscriptSegment
 from subforge.engines.translation.models import TranslationResult
 from subforge.media.ffmpeg import AudioExtractionResult
-from subforge.media.probe import AudioStreamInfo, MediaInfo
+from subforge.media.probe import AudioStreamInfo, MediaInfo, SubtitleStreamInfo
 from subforge.persistence.sqlite import SQLiteStore
 
 
@@ -105,6 +105,7 @@ def test_job_runs_pipeline_persists_artifacts_and_reuses_valid_output(
     stages = store.list_stages(result.id)
     assert all(stage.status in {StageStatus.COMPLETED, StageStatus.SKIPPED} for stage in stages)
     assert [stage.stage for stage in stages if stage.status == StageStatus.SKIPPED] == [
+        StageName.IMPORT_SUBTITLES,
         StageName.ALIGN,
         StageName.TRANSLATE,
     ]
@@ -168,6 +169,78 @@ def test_job_source_language_override_is_snapshotted_and_saved(
     assert transcript["requested_language"] == "ja"
     assert transcript["detected_language"] is None
     assert transcript["detection_confidence"] is None
+
+
+def test_job_imports_embedded_subtitles_without_running_asr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subforge.application.jobs as jobs
+
+    input_path = tmp_path / "episode.mkv"
+    input_path.write_bytes(b"video")
+    monkeypatch.setattr(
+        jobs,
+        "probe_media",
+        lambda path, **kwargs: MediaInfo(
+            path=path,
+            size_bytes=path.stat().st_size,
+            duration_ms=5000,
+            format_name="matroska",
+            audio_streams=[AudioStreamInfo(1, "aac", 48000, 2, 5000)],
+            subtitle_streams=[SubtitleStreamInfo(5, "ass", "eng", "English")],
+        ),
+    )
+
+    def extract_subtitle(path, stream_index, output_path, **kwargs):
+        assert stream_index == 5
+        assert output_path.suffix == ".ass"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            """[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Hello there.
+""",
+            encoding="utf-8",
+        )
+        return output_path
+
+    def unexpected_audio_or_asr(*args, **kwargs):
+        raise AssertionError("Embedded subtitle path must skip audio extraction and ASR")
+
+    monkeypatch.setattr(jobs, "extract_subtitle_srt", extract_subtitle)
+    monkeypatch.setattr(jobs, "extract_audio", unexpected_audio_or_asr)
+
+    class Translation:
+        def translate(self, units, context, options):
+            assert context.source_language == "eng"
+            return [TranslationResult(unit_id=unit.unit_id, translated_text="Halo.") for unit in units]
+
+    config = _config(tmp_path).model_copy(
+        update={
+            "translation": _config(tmp_path).translation.model_copy(update={"enabled": True})
+        }
+    )
+    store = SQLiteStore(tmp_path / "state.sqlite3")
+    result = run_job(
+        input_path,
+        config,
+        output_dir=tmp_path / "out",
+        store=store,
+        translation_engine=Translation(),
+        translate=True,
+        embedded_subtitle_stream=5,
+    )
+
+    assert result.status == JobStatus.COMPLETED
+    assert "Halo." in (tmp_path / "out" / "episode.srt").read_text(encoding="utf-8")
+    stages = {stage.stage: stage.status for stage in store.list_stages(result.id)}
+    assert stages[StageName.IMPORT_SUBTITLES] == StageStatus.COMPLETED
+    assert stages[StageName.EXTRACT] == StageStatus.SKIPPED
+    assert stages[StageName.ASR] == StageStatus.SKIPPED
+    assert any(
+        artifact.kind == "imported-transcript-json"
+        for artifact in store.list_artifacts(result.id)
+    )
 
 
 def test_job_multi_target_partial_success_and_target_only_retry(

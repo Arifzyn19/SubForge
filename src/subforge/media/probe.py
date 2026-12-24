@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from shutil import which
 
@@ -19,12 +19,21 @@ class AudioStreamInfo:
 
 
 @dataclass(frozen=True)
+class SubtitleStreamInfo:
+    index: int
+    codec_name: str | None
+    language: str | None
+    title: str | None
+
+
+@dataclass(frozen=True)
 class MediaInfo:
     path: Path
     size_bytes: int
     duration_ms: int | None
     format_name: str | None
     audio_streams: list[AudioStreamInfo]
+    subtitle_streams: list[SubtitleStreamInfo] = field(default_factory=list)
 
     @property
     def has_audio(self) -> bool:
@@ -137,6 +146,7 @@ def probe_media(
     ffprobe_binary: str = "ffprobe",
     max_input_size_mb: int = 4096,
     timeout_seconds: int = 30,
+    require_audio: bool = True,
 ) -> MediaInfo:
     path = validate_input_file(Path(input_path), max_input_size_mb=max_input_size_mb)
     raw = _run_ffprobe(ffprobe_binary, path, timeout_seconds=timeout_seconds)
@@ -149,24 +159,34 @@ def probe_media(
         format_raw = {}
 
     audio_streams: list[AudioStreamInfo] = []
+    subtitle_streams: list[SubtitleStreamInfo] = []
     for stream in streams_raw:
         if not isinstance(stream, dict):
             continue
-        if stream.get("codec_type") != "audio":
-            continue
-        duration_ms = _parse_duration_ms(stream.get("duration"))
-        if duration_ms is None:
-            # some containers only expose format duration
-            duration_ms = _parse_duration_ms(format_raw.get("duration"))
-        audio_streams.append(
-            AudioStreamInfo(
-                index=_parse_int(stream.get("index")) or 0,
-                codec_name=str(stream.get("codec_name")) if stream.get("codec_name") else None,
-                sample_rate=_parse_int(stream.get("sample_rate")),
-                channels=_parse_int(stream.get("channels")),
-                duration_ms=duration_ms,
+        if stream.get("codec_type") == "audio":
+            duration_ms = _parse_duration_ms(stream.get("duration"))
+            if duration_ms is None:
+                # some containers only expose format duration
+                duration_ms = _parse_duration_ms(format_raw.get("duration"))
+            audio_streams.append(
+                AudioStreamInfo(
+                    index=_parse_int(stream.get("index")) or 0,
+                    codec_name=str(stream.get("codec_name")) if stream.get("codec_name") else None,
+                    sample_rate=_parse_int(stream.get("sample_rate")),
+                    channels=_parse_int(stream.get("channels")),
+                    duration_ms=duration_ms,
+                )
             )
-        )
+        elif stream.get("codec_type") == "subtitle":
+            tags = stream.get("tags") if isinstance(stream.get("tags"), dict) else {}
+            subtitle_streams.append(
+                SubtitleStreamInfo(
+                    index=_parse_int(stream.get("index")) or 0,
+                    codec_name=str(stream.get("codec_name")) if stream.get("codec_name") else None,
+                    language=str(tags["language"]) if tags.get("language") else None,
+                    title=str(tags["title"]) if tags.get("title") else None,
+                )
+            )
 
     duration_ms = _parse_duration_ms(format_raw.get("duration"))
     if duration_ms is None and audio_streams:
@@ -178,8 +198,9 @@ def probe_media(
         duration_ms=duration_ms,
         format_name=str(format_raw.get("format_name")) if format_raw.get("format_name") else None,
         audio_streams=audio_streams,
+        subtitle_streams=subtitle_streams,
     )
 
-    if not info.has_audio:
+    if require_audio and not info.has_audio:
         raise InputMediaError(f"No audio stream found in input: {path.name}")
     return info

@@ -72,6 +72,27 @@ def test_probe_media_no_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     assert "No audio stream" in str(exc.value)
 
 
+def test_probe_media_allows_no_audio_for_subtitle_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    media = tmp_path / "subtitles-only.mkv"
+    media.write_bytes(b"fake")
+
+    def fake_run(cmd, shell, check, capture_output, text, timeout):  # noqa: ANN001
+        payload = {
+            "format": {"duration": "2.0"},
+            "streams": [{"index": 2, "codec_type": "subtitle", "codec_name": "ass"}],
+        }
+        return type("P", (), {"returncode": 0, "stdout": json.dumps(payload), "stderr": ""})()
+
+    monkeypatch.setattr(probe_mod, "which", lambda _: "/usr/bin/ffprobe")
+    monkeypatch.setattr(probe_mod.subprocess, "run", fake_run)
+
+    info = probe_media(media, require_audio=False)
+    assert not info.has_audio
+    assert [stream.index for stream in info.subtitle_streams] == [2]
+
+
 def test_probe_media_ffprobe_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     media = tmp_path / "in.mp4"
     media.write_bytes(b"fake")

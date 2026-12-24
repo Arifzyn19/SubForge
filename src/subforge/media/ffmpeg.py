@@ -170,6 +170,73 @@ def extract_audio(
     )
 
 
+def extract_subtitle_srt(
+    input_path: Path,
+    stream_index: int,
+    output_path: Path,
+    *,
+    ffmpeg_binary: str = "ffmpeg",
+    timeout_seconds: int = 120,
+    overwrite: bool = False,
+    output_format: str = "srt",
+) -> Path:
+    if output_format not in {"srt", "ass"}:
+        raise InputMediaError(f"Unsupported extracted subtitle format: {output_format}")
+    if stream_index < 0:
+        raise InputMediaError("Subtitle stream index must be non-negative")
+    if not input_path.is_file():
+        raise InputMediaError(f"Input file not found: {input_path}")
+    _require_binary(ffmpeg_binary, "ffmpeg")
+    if output_path.suffix.lower() != f".{output_format}":
+        raise InputMediaError(f"Extracted subtitle output must use .{output_format}")
+    ensure_dir(output_path.parent)
+    if output_path.exists() and not overwrite:
+        raise InputMediaError(f"Output already exists: {output_path}")
+    with tempfile.NamedTemporaryFile(
+        dir=output_path.parent,
+        prefix=f".{output_path.name}.",
+        suffix=f".{output_format}",
+        delete=False,
+    ) as temp_file:
+        temporary = Path(temp_file.name)
+    cmd = [
+        ffmpeg_binary, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", str(input_path), "-map", f"0:{stream_index}",
+        "-c:s", "copy" if output_format == "ass" else "srt", str(temporary),
+    ]
+    try:
+        try:
+            proc = subprocess.run(
+                cmd, shell=False, check=False, capture_output=True, text=True,
+                timeout=timeout_seconds,
+            )
+        except FileNotFoundError as error:
+            raise DependencyError(f"ffmpeg not found: '{ffmpeg_binary}'") from error
+        except subprocess.TimeoutExpired as error:
+            raise InputMediaError(
+                f"ffmpeg timed out after {timeout_seconds}s while extracting subtitles"
+            ) from error
+        if proc.returncode != 0:
+            detail = (proc.stderr or "").strip().splitlines()
+            raise InputMediaError(
+                f"ffmpeg failed to extract subtitle stream {stream_index}"
+                + (f": {detail[-1]}" if detail else "")
+            )
+        if not temporary.is_file() or temporary.stat().st_size == 0:
+            raise InputMediaError("Embedded subtitle stream produced no text subtitles")
+        if overwrite:
+            os.replace(temporary, output_path)
+        else:
+            os.link(temporary, output_path)
+        return output_path
+    except FileExistsError as error:
+        raise InputMediaError(f"Output already exists: {output_path}") from error
+    except OSError as error:
+        raise InputMediaError(f"Could not save extracted subtitles: {error}") from error
+    finally:
+        _cleanup_temp(temporary)
+
+
 def _cleanup_temp(path: Path) -> None:
     try:
         if path.exists():

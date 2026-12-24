@@ -14,6 +14,7 @@ class JobStatus(StrEnum):
 
 class StageName(StrEnum):
     PROBE = "probe"
+    IMPORT_SUBTITLES = "import_subtitles"
     EXTRACT = "extract"
     VAD = "vad"
     ASR = "asr"
